@@ -35,3 +35,8 @@ sysinfo.txt
 crashlytics-build.properties
 mono_crash.*
 .DS_Store
+/.utmp/
+/Assets/QuestMocap/Takes/
+/Assets/QuestMocap/Takes.meta
+/Assets/_Recovery/
+/Assets/_Recovery.meta
