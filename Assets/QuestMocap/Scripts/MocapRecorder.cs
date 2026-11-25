@@ -47,6 +47,11 @@ namespace QuestMocap
         [Tooltip("Shown during the countdown (e.g. a small yellow sphere).")]
         public GameObject countdownIndicator;
 
+        /// <summary>Raised when the countdown starts, when frames start being written, and when a take is saved.</summary>
+        public event Action CountdownStarted;
+        public event Action RecordingStarted;
+        public event Action<string> RecordingSaved;
+
         public bool IsRecording => _writer != null;
         public bool IsCountingDown => _countdownEnd > 0f;
         public string LastFilePath { get; private set; }
@@ -146,6 +151,7 @@ namespace QuestMocap
         public void StartCountdown()
         {
             _countdownEnd = Time.time + Mathf.Max(0f, countdownSeconds);
+            CountdownStarted?.Invoke();
             SetIndicators();
         }
 
@@ -167,6 +173,7 @@ namespace QuestMocap
             _startTime = Time.time;
             SetIndicators();
             Debug.Log($"[MocapRecorder] Recording to {LastFilePath}");
+            RecordingStarted?.Invoke();
         }
 
         void WriteHeader()
@@ -232,6 +239,7 @@ namespace QuestMocap
 
             SetIndicators();
             Debug.Log($"[MocapRecorder] Saved {_frameCount} frames ({Time.time - _startTime:F1} s) to {LastFilePath}");
+            RecordingSaved?.Invoke(LastFilePath);
         }
 
         void SetIndicators()

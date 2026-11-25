@@ -46,7 +46,7 @@ namespace QuestMocap
             public int glitchFramesFixed;
             public int switchFramesEased;
             public override string ToString() =>
-                $"{glitchFramesFixed} glitch frames removed, {switchFramesEased} frames eased (source switches)";
+                $"{glitchFramesFixed} glitch bone-frames repaired, {switchFramesEased} bone-frames eased (tracking source switches); counts add up all bones";
         }
 
         /// <summary>Cleans the take in place and returns what was fixed.</summary>

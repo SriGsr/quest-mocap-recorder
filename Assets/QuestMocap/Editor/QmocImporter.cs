@@ -30,6 +30,13 @@ namespace QuestMocap.EditorTools
             if (!string.IsNullOrEmpty(path)) Import(path, new QmocFilterSettings());
         }
 
+        [MenuItem("Tools/Quest Mocap/Import .qmoc Take (cleaned + foot lock)...")]
+        static void ImportFootLockMenu()
+        {
+            string path = EditorUtility.OpenFilePanel("Select a .qmoc take", "", "qmoc");
+            if (!string.IsNullOrEmpty(path)) Import(path, new QmocFilterSettings(), new QmocFootLockSettings());
+        }
+
         [MenuItem("Tools/Quest Mocap/Import .qmoc Take (raw, no filtering)...")]
         static void ImportRawMenu()
         {
@@ -38,7 +45,8 @@ namespace QuestMocap.EditorTools
         }
 
         /// <param name="filter">Cleanup settings, or null to import the raw tracking data.</param>
-        public static void Import(string qmocPath, QmocFilterSettings filter)
+        /// <param name="footLock">Foot-locking settings, or null to leave the feet as recorded.</param>
+        public static void Import(string qmocPath, QmocFilterSettings filter, QmocFootLockSettings footLock = null)
         {
             QmocTake take;
             try { take = QmocTake.Load(qmocPath); }
@@ -55,14 +63,22 @@ namespace QuestMocap.EditorTools
                 filterInfo = "cleaned: " + QmocFilter.Apply(take, filter);
             }
 
+            if (footLock != null)
+            {
+                EditorUtility.DisplayProgressBar("Quest Mocap", "Locking planted feet...", 0.08f);
+                filterInfo += "\n  " + QmocFootLock.Apply(take, footLock) +
+                              "\n  (foot lock changes the generic clip and BVH; the humanoid clip uses muscle values and is unchanged)";
+            }
+
             EnsureFolder(OutputFolder);
-            string name = Path.GetFileNameWithoutExtension(qmocPath) + (filter != null ? "" : "_raw");
+            string name = Path.GetFileNameWithoutExtension(qmocPath) + (filter != null ? "" : "_raw") +
+                          (footLock != null ? "_footlock" : "");
             var created = new List<string>();
 
             try
             {
                 EditorUtility.DisplayProgressBar("Quest Mocap", "Building humanoid clip...", 0.1f);
-                if (take.humanoid)
+                if (take.humanoid && footLock == null) // foot lock does not change muscle values
                     created.Add(SaveClip(BuildHumanoidClip(take), $"{OutputFolder}/{name}_humanoid.anim"));
 
                 EditorUtility.DisplayProgressBar("Quest Mocap", "Building generic clip...", 0.4f);
