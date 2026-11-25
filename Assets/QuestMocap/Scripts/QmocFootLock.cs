@@ -40,14 +40,17 @@ namespace QuestMocap
         public float blendSeconds = 0.15f;
         [Tooltip("Also freeze the foot's rotation while planted (stops feet turning with the hips).")]
         public bool lockRotation = true;
-        [Tooltip("Floor height = this percentile of all ankle heights in the take.")]
-        public float floorPercentile = 5f;
+        [Tooltip("Floor height = this percentile of ankle heights while the ankle is slow (speed < speedOn).")]
+        public float floorPercentile = 10f;
         [Tooltip("Planted feet are held at the same (floor) height every time, instead of their average height.")]
         public bool constantPlantedHeight = true;
         [Tooltip("Lower the body when the tracked hips are too high for the legs to reach a planted foot.")]
         public bool lowerHipsToReach = true;
         [Tooltip("Moves the whole character up (+) or down (-) by this many metres, to make the soles touch your floor.")]
         public float floorOffset = 0f;
+        [Tooltip("Give every bone its average length first (as BVH does). Without this, Meta's per-frame bone " +
+                 "stretching moves locked feet again in the BVH export.")]
+        public bool fixedBoneLengths = true;
     }
 
     public static class QmocFootLock
@@ -67,6 +70,7 @@ namespace QuestMocap
             public Quaternion[] targetQ;
             public Vector3[] origP;     // ankle as recorded
             public Quaternion[] origQ;
+            public float[] speed;       // horizontal ankle speed, m/s (smoothed)
         }
 
         /// <summary>Locks planted feet in place. Returns a short report for the console.</summary>
@@ -85,9 +89,10 @@ namespace QuestMocap
             }
             if (legs.Count == 0) return "foot lock skipped (" + string.Join(", ", parts) + ")";
 
-            // Record the original ankles, and the floor = low percentile of ankle heights.
+            if (s.fixedBoneLengths) parts.Add(UseAverageBoneLengths(take));
+
+            // Record the original ankles and their speeds.
             var world = new WorldPose(take);
-            var heights = new List<float>();
             foreach (var leg in legs) { leg.origP = new Vector3[n]; leg.origQ = new Quaternion[n]; }
             for (int f = 0; f < n; f++)
             {
@@ -96,9 +101,18 @@ namespace QuestMocap
                 {
                     leg.origP[f] = world.pos[leg.an];
                     leg.origQ[f] = world.rot[leg.an];
-                    heights.Add(world.pos[leg.an].y);
                 }
             }
+            foreach (var leg in legs) leg.speed = HorizontalSpeed(take, leg.origP);
+
+            // Floor = low percentile of ankle heights while the ankle is slow (i.e. probably planted).
+            // Using only slow frames keeps crouching, sitting or tracking dips from dragging the floor down.
+            var heights = new List<float>();
+            foreach (var leg in legs)
+                for (int f = 0; f < n; f++)
+                    if (leg.speed[f] < s.speedOn) heights.Add(leg.origP[f].y);
+            if (heights.Count < 10)
+                foreach (var leg in legs) foreach (var p in leg.origP) heights.Add(p.y);
             heights.Sort();
             float floor = heights[Mathf.Clamp((int)(heights.Count * s.floorPercentile / 100f), 0, heights.Count - 1)];
 
@@ -124,15 +138,7 @@ namespace QuestMocap
         static void FindContacts(QmocTake take, QmocFootLockSettings s, Leg leg, float floor)
         {
             int n = take.frames.Length;
-            var speed = new float[n];
-            for (int f = 0; f < n; f++)
-            {
-                int a = Mathf.Max(f - 1, 0), b = Mathf.Min(f + 1, n - 1);
-                float dt = Mathf.Max(take.frames[b].time - take.frames[a].time, 1e-4f);
-                Vector3 d = leg.origP[b] - leg.origP[a]; d.y = 0f;
-                speed[f] = d.magnitude / dt;
-            }
-            speed = MovingAverage(speed, 5);
+            float[] speed = leg.speed;
 
             var segments = new List<(int start, int end)>(); // end exclusive
             bool on = false; int segStart = 0;
@@ -303,6 +309,64 @@ namespace QuestMocap
         }
 
         // ------------------------------------------------------------------ helpers
+
+        /// <summary>
+        /// The retargeter stretches bones every frame (a thigh varied 30-44 cm in one take). BVH can only
+        /// store one length per bone, its average, so a foot locked with the stretching bones moves again
+        /// in the BVH. Setting every bone to its average length first makes Unity and BVH agree.
+        /// The root chain (e.g. Root -> Hips) keeps its per-frame position: that is the body's motion.
+        /// </summary>
+        public static string UseAverageBoneLengths(QmocTake take)
+        {
+            int nb = take.bones.Length, n = take.frames.Length;
+            var childCount = new int[nb];
+            int root = -1;
+            for (int i = 0; i < nb; i++)
+            {
+                int p = take.bones[i].parent;
+                if (p >= 0) childCount[p]++; else if (root < 0) root = i;
+            }
+            // Same folding as the BVH export: single-child bones from the root down to the first branch.
+            var keep = new bool[nb];
+            int b = root;
+            while (true)
+            {
+                keep[b] = true;
+                if (childCount[b] != 1) break;
+                int next = -1;
+                for (int i = 0; i < nb; i++) if (take.bones[i].parent == b) { next = i; break; }
+                b = next;
+            }
+
+            var mean = new Vector3[nb];
+            foreach (var fr in take.frames)
+                for (int i = 0; i < nb; i++) mean[i] += fr.positions[i];
+            for (int i = 0; i < nb; i++) mean[i] /= Mathf.Max(1, n);
+
+            float maxChange = 0f;
+            foreach (var fr in take.frames)
+                for (int i = 0; i < nb; i++)
+                {
+                    if (keep[i]) continue;
+                    maxChange = Mathf.Max(maxChange, (fr.positions[i] - mean[i]).magnitude);
+                    fr.positions[i] = mean[i];
+                }
+            return $"bones set to average length (largest change {maxChange * 100f:F1} cm)";
+        }
+
+        static float[] HorizontalSpeed(QmocTake take, Vector3[] p)
+        {
+            int n = p.Length;
+            var speed = new float[n];
+            for (int f = 0; f < n; f++)
+            {
+                int a = Mathf.Max(f - 1, 0), b = Mathf.Min(f + 1, n - 1);
+                float dt = Mathf.Max(take.frames[b].time - take.frames[a].time, 1e-4f);
+                Vector3 d = p[b] - p[a]; d.y = 0f;
+                speed[f] = d.magnitude / dt;
+            }
+            return MovingAverage(speed, 5);
+        }
 
         static void ShiftBody(QmocTake take, float dy)
         {
